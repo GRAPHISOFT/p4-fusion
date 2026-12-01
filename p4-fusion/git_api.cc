@@ -305,7 +305,7 @@ void GitAPI::CreateIndex(const std::vector<std::string>& gitAttributes, LFSClien
 		if (existingGitAttributesContent != generatedGitAttributesContent)
 		{
 			ERR("GitAPI: The .gitattributes of the existing repo does not match the one generated from the given --gitAttribute and --lfsSpec options!");
-			exit(GIT_ENOTFOUND);
+			std::exit(1);
 		}
 	}
 	else
