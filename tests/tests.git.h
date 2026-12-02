@@ -67,7 +67,7 @@ int TestGitDirectoryCase()
 
 	// Nothing is committed, so every run starts from the same empty HEAD tree.
 	TEST(git.InitializeRepository("/tmp/test-repo-case"), true);
-	git.CreateIndex(nullptr);
+	git.CreateIndex({}, nullptr);
 
 	// A new directory keeps the incoming case.
 	TEST(git.CanonicalizeDirectoryCase("src/a.txt"), "src/a.txt");
