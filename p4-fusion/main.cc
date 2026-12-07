@@ -640,7 +640,8 @@ int Main(int argc, char** argv)
 
 			// Take the directory case from the integration source, so directories new to the target branch get the
 			// same paths as in the merge parent and keep their history.
-			if (branchGroup.hasSource && !branchGroup.targetBranch.empty() && git.IsBranchExists(branchGroup.sourceBranch))
+			const bool isIntegrationFromExistingBranch = branchGroup.hasSource && !branchGroup.targetBranch.empty() && git.IsBranchExists(branchGroup.sourceBranch);
+			if (isIntegrationFromExistingBranch)
 			{
 				git.SetActiveBranch(branchGroup.sourceBranch);
 				for (auto& path : canonicalFilePaths)
@@ -671,11 +672,17 @@ int Main(int argc, char** argv)
 				auto& file = branchGroup.files[i];
 				if (!file.IsDeleted())
 				{
-					git.AddFileToIndex(canonicalFilePaths[i], file.GetContents(), file.IsExecutable());
+					// Integrated files keep the source's case; collisions with the target are resolved after all files are added.
+					git.AddFileToIndex(canonicalFilePaths[i], file.GetContents(), file.IsExecutable(), !isIntegrationFromExistingBranch);
 				}
 
 				// No use for keeping the contents in memory once it has been added
 				file.Clear();
+			}
+
+			if (isIntegrationFromExistingBranch)
+			{
+				git.UnifyDirectoryCaseInIndex();
 			}
 
 			std::string mergeFrom = "";

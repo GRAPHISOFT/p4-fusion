@@ -50,13 +50,20 @@ public:
 
 	void CreateIndex(const std::vector<std::string>& gitAttributes, LFSClient* lfsClient);
 	void SetActiveBranch(const std::string& branchName);
-	void AddFileToIndex(const std::string& relativePath, const std::vector<char>& contents, const bool plusx);
+	void AddFileToIndex(const std::string& relativePath, const std::vector<char>& contents, const bool plusx, const bool canonicalizeDirectoryCase = true);
 	void RemoveFileFromIndex(const std::string& relativePath);
 
 	/// Replaces the case of each directory in the path with the case of an already existing directory
 	/// in the index (the active branch's current state), if one exists with a different case.
 	/// The file name and directories not existing yet in any case are kept as they are.
 	std::string CanonicalizeDirectoryCase(const std::string& relativePath);
+
+	/// Whether the index has a file under 'directoryPath' (with trailing slash), in exactly this case.
+	bool IsDirectoryInIndex(const std::string& directoryPath);
+
+	/// Directories that differ only in case are merged into one: the case of the directory's first entry in the
+	/// index wins, every other entry under it is renamed to that case.
+	void UnifyDirectoryCaseInIndex();
 
 	bool RepackWithSystemCommand(const std::string& repoPath, bool incrementalRepack);
 

@@ -118,6 +118,28 @@ int TestGitDirectoryCase()
 	TEST(git.CanonicalizeDirectoryCase("n/z.txt"), "N/z.txt");
 	TEST(git.CanonicalizeDirectoryCase("M/z.txt"), "m/z.txt");
 
+	// Integration: files keep the source's case, collisions are resolved afterwards and the first entry's case wins.
+	git.AddFileToIndex("Col/a.txt", { 'l' }, false);
+	git.AddFileToIndex("COL/b.txt", { 'm' }, false, false);
+	TEST(git.IsDirectoryInIndex("COL/"), true);
+	git.UnifyDirectoryCaseInIndex();
+	TEST(git.IsDirectoryInIndex("Col/"), true);
+	TEST(git.IsDirectoryInIndex("COL/"), false);
+
+	// The same file in another case replaces the existing entry, the index is case-insensitive.
+	git.AddFileToIndex("Dup/f.txt", { 'n' }, false);
+	git.AddFileToIndex("DUP/f.txt", { 'o' }, false, false);
+	TEST(git.IsDirectoryInIndex("DUP/"), true);
+	TEST(git.IsDirectoryInIndex("Dup/"), false);
+
+	// Nested directories are resolved level by level.
+	git.AddFileToIndex("Nest/Sub/a.txt", { 'p' }, false);
+	git.AddFileToIndex("NEST/sub/b.txt", { 'q' }, false, false);
+	git.UnifyDirectoryCaseInIndex();
+	TEST(git.IsDirectoryInIndex("Nest/Sub/"), true);
+	TEST(git.IsDirectoryInIndex("NEST/"), false);
+	TEST(git.IsDirectoryInIndex("Nest/sub/"), false);
+
 	git.CloseIndex();
 
 	TEST_END();
