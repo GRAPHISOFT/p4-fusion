@@ -118,6 +118,10 @@ int TestGitDirectoryCase()
 	TEST(git.CanonicalizeDirectoryCase("n/z.txt"), "N/z.txt");
 	TEST(git.CanonicalizeDirectoryCase("M/z.txt"), "m/z.txt");
 
+	// A decomposed (NFD) incoming path matches the NFC directory in the index.
+	git.AddFileToIndex("Caf\xC3\xA9/Sub/a.txt", { 'r' }, false);
+	TEST(git.CanonicalizeDirectoryCase("Cafe\xCC\x81/sub/x.txt"), "Caf\xC3\xA9/Sub/x.txt");
+
 	// Integration: files keep the source's case, collisions are resolved afterwards and the first entry's case wins.
 	git.AddFileToIndex("Col/a.txt", { 'l' }, false);
 	git.AddFileToIndex("COL/b.txt", { 'm' }, false, false);

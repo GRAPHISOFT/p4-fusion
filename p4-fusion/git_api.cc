@@ -533,9 +533,13 @@ static void EnumeratePathParts(const std::string& relativePath, const std::funct
 
 std::string GitAPI::CanonicalizeDirectoryCase(const std::string& relativePath)
 {
-	std::string result = relativePath;
+	// The index holds NFC paths (see comment in AddFileToIndex)
+	char pathNFC[GIT_PATH_MAX];
+	GetStringAsNFC(relativePath, pathNFC, GIT_PATH_MAX);
+	const std::string path = pathNFC;
+	std::string result = path;
 
-	EnumeratePathParts(relativePath, [&](const std::string& parentPath, const std::string& childName) -> bool
+	EnumeratePathParts(path, [&](const std::string& parentPath, const std::string& childName) -> bool
 	    {
 		const std::string canonicalParent = result.substr(0, parentPath.size());
 		std::string existingName;
