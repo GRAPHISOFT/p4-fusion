@@ -30,7 +30,7 @@ class GitAPI
 
 	std::string ReadFirstCommitGitAttributes() const;
 
-	bool FindDirectoryIgnoreCase(const std::string& parentPath, const std::string& directoryName, std::string& existingName);
+	bool GetExistingDirectoryCase(const std::string& parentPath, const std::string& childName, std::string& existingName);
 
 public:
 	GitAPI(bool fsyncEnable);

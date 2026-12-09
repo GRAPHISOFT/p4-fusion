@@ -460,61 +460,23 @@ static size_t IndexLowerBound(git_index* index, const std::string& pathPrefix)
 	return low;
 }
 
-static size_t IndexUpperBoundExclusive(git_index* index, const std::string& pathPrefix)
+bool GitAPI::GetExistingDirectoryCase(const std::string& parentPath, const std::string& childName, std::string& existingName)
 {
-	size_t pos = IndexLowerBound(index, pathPrefix + "0");
-	return pos;
-}
-
-static bool GetExistingDirectoryName(const char* path, const std::string& prefixPath, std::string& directoryName)
-{
-	const char* existingChildStartPtr = path + prefixPath.size();
-	const char* existingChildEndPtr = strchr(existingChildStartPtr, '/');
-	if (existingChildEndPtr == nullptr) // A file directly under the parent, not a directory.
+	const std::string directoryPath = parentPath + childName + "/";
+	const size_t pos = IndexLowerBound(m_Index, directoryPath);
+	if (pos >= git_index_entrycount(m_Index))
 	{
 		return false;
 	}
 
-	directoryName = std::string(existingChildStartPtr, existingChildEndPtr - existingChildStartPtr);
-	return true;
-}
-
-bool GitAPI::FindDirectoryIgnoreCase(const std::string& parentPath, const std::string& childName, std::string& existingName)
-{
-	const size_t count = git_index_entrycount(m_Index);
-	const bool ignoreCase = IsIndexIgnoreCase(m_Index);
-	const size_t firstParentPrefixIndex = IndexLowerBound(m_Index, parentPath);
-	size_t pos = firstParentPrefixIndex;
-	while (pos < count)
+	const std::string entryPath = git_index_get_byindex(m_Index, pos)->path;
+	if (!STDHelpers::StartsWith(entryPath, directoryPath, true))
 	{
-		const std::string entryPath = git_index_get_byindex(m_Index, pos)->path;
-		if (!STDHelpers::StartsWith(entryPath, parentPath, ignoreCase))
-		{
-			break; // The current entry no longer matches the parent path prefix, so we can stop searching.
-		}
-
-		if (ignoreCase && !STDHelpers::StartsWith(entryPath, parentPath))
-		{
-			pos++; // Case-insensitive index: entry of a parent directory with a different case
-			continue;
-		}
-
-		std::string existingChildName;
-		if (!GetExistingDirectoryName(entryPath.c_str(), parentPath, existingChildName))
-		{
-			pos++; // Is not a directory
-			continue;
-		}
-
-		if (STDHelpers::Equals(existingChildName, childName, true))
-		{
-			existingName = existingChildName;
-			return true;
-		}
-
-		pos = IndexUpperBoundExclusive(m_Index, parentPath + existingChildName);
+		return false;
 	}
-	return false;
+
+	existingName = entryPath.substr(parentPath.size(), childName.size());
+	return true;
 }
 
 static void EnumeratePathParts(const std::string& relativePath, const std::function<bool(const std::string&, const std::string&)>& callback)
@@ -543,7 +505,7 @@ std::string GitAPI::CanonicalizeDirectoryCase(const std::string& relativePath)
 	    {
 		const std::string canonicalParent = result.substr(0, parentPath.size());
 		std::string existingName;
-		if (FindDirectoryIgnoreCase(canonicalParent, childName, existingName))
+		if (GetExistingDirectoryCase(canonicalParent, childName, existingName))
 		{
 			size_t replaceStartFrom = parentPath.size(); // parent size with slash
 			result.replace(replaceStartFrom, existingName.size(), existingName);
