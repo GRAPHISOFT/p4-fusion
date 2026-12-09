@@ -36,6 +36,8 @@ These execution times are expected to scale as expected with larger depots (mill
 
 --caseHandling [Required]
         Case handling of the Perforce server, as reported by the 'Case Handling' line of 'p4 info': 'insensitive' or 'sensitive'. It controls how depot paths are matched (client view, '--path', '--branch', stream mappings and merge/move detection). Only 'insensitive' is tested and supported; 'sensitive' is rejected.
+        The Git repository must be case-insensitive too (core.ignorecase = true, the default when it is created on a case-insensitive file system such as macOS APFS); otherwise p4-fusion stops with an error.
+        Directories arriving in a different case are stored in the case they already have in the branch. Integrated files keep the case of the integration source; if this leaves the same directory in two cases, the case of its first entry wins.
 
 --client [Required]
         Name/path of the client workspace specification.

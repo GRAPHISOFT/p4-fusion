@@ -629,25 +629,60 @@ int Main(int argc, char** argv)
 
 		for (auto& branchGroup : cl.changedFileGroups->branchedFileGroups)
 		{
+			std::vector<std::string> canonicalFilePaths(branchGroup.files.size());
+			for (size_t i = 0; i < branchGroup.files.size(); i++)
+			{
+				if (!branchGroup.files[i].IsDeleted())
+				{
+					canonicalFilePaths[i] = P4Unescape(branchGroup.files[i].GetRelativeDepotPath());
+				}
+			}
+
+			// Take the directory case from the integration source, so directories new to the target branch get the
+			// same paths as in the merge parent and keep their history.
+			const bool isIntegrationFromExistingBranch = branchGroup.hasSource && !branchGroup.targetBranch.empty() && git.IsBranchExists(branchGroup.sourceBranch);
+			if (isIntegrationFromExistingBranch)
+			{
+				git.SetActiveBranch(branchGroup.sourceBranch);
+				for (auto& path : canonicalFilePaths)
+				{
+					if (!path.empty())
+					{
+						path = git.CanonicalizeDirectoryCase(path);
+					}
+				}
+			}
+
 			if (!branchGroup.targetBranch.empty())
 			{
 				git.SetActiveBranch(branchGroup.targetBranch);
 			}
 
+			// Deletes first, so a directory emptied by this changelist can take a new case from the files it adds.
 			for (auto& file : branchGroup.files)
 			{
-				std::string unescapedPath = P4Unescape(file.GetRelativeDepotPath());
 				if (file.IsDeleted())
 				{
-					git.RemoveFileFromIndex(unescapedPath);
+					git.RemoveFileFromIndex(P4Unescape(file.GetRelativeDepotPath()));
 				}
-				else
+			}
+
+			for (size_t i = 0; i < branchGroup.files.size(); i++)
+			{
+				auto& file = branchGroup.files[i];
+				if (!file.IsDeleted())
 				{
-					git.AddFileToIndex(unescapedPath, file.GetContents(), file.IsExecutable());
+					// Integrated files keep the source's case; collisions with the target are resolved after all files are added.
+					git.AddFileToIndex(canonicalFilePaths[i], file.GetContents(), file.IsExecutable(), !isIntegrationFromExistingBranch);
 				}
 
 				// No use for keeping the contents in memory once it has been added
 				file.Clear();
+			}
+
+			if (isIntegrationFromExistingBranch)
+			{
+				git.UnifyDirectoryCaseInIndex();
 			}
 
 			std::string mergeFrom = "";

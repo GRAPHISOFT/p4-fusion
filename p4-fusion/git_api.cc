@@ -12,8 +12,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <cerrno>
+#include <functional>
 #include <stdexcept>
+#include <strings.h>
 #include <tuple>
+#include <unordered_map>
 #include <sys/wait.h>
 
 #include "git2.h"
@@ -118,6 +121,20 @@ bool GitAPI::IsHEADExists()
 {
 	git_oid oid;
 	int errorCode = git_reference_name_to_id(&oid, m_Repo, "HEAD");
+	if (errorCode && errorCode != GIT_ENOTFOUND)
+	{
+		GIT2(errorCode);
+	}
+	return errorCode == 0;
+}
+
+bool GitAPI::IsBranchExists(const std::string& branchName)
+{
+	if (branchName.empty())
+		return false;
+
+	git_oid oid;
+	int errorCode = git_reference_name_to_id(&oid, m_Repo, ("refs/heads/" + branchName).c_str());
 	if (errorCode && errorCode != GIT_ENOTFOUND)
 	{
 		GIT2(errorCode);
@@ -274,6 +291,13 @@ void GitAPI::CreateIndex(const std::vector<std::string>& gitAttributes, LFSClien
 
 	GIT2(git_repository_index(&m_Index, m_Repo));
 
+	// Directory case handling relies on a case-insensitive index: the same file in a different case replaces the existing entry.
+	if ((git_index_caps(m_Index) & GIT_INDEX_CAPABILITY_IGNORE_CASE) == 0)
+	{
+		ERR("GitAPI: The Git repository must be case-insensitive (core.ignorecase = true), like the Perforce server. Create it on a case-insensitive file system.");
+		exit(1);
+	}
+
 	if (IsHEADExists())
 	{
 		git_oid oid_parent_commit = {};
@@ -343,7 +367,7 @@ void GitAPI::CreateIndex(const std::vector<std::string>& gitAttributes, LFSClien
 	}
 }
 
-void GitAPI::AddFileToIndex(const std::string& relativePath, const std::vector<char>& contents, const bool plusx)
+void GitAPI::AddFileToIndex(const std::string& relativePath, const std::vector<char>& contents, const bool plusx, const bool canonicalizeDirectoryCase)
 {
 	MTR_SCOPE("Git", __func__);
 
@@ -367,7 +391,18 @@ void GitAPI::AddFileToIndex(const std::string& relativePath, const std::vector<c
 	char pathNFC[GIT_PATH_MAX];
 	GetStringAsNFC(relativePath, pathNFC, GIT_PATH_MAX);
 
-	entry.path = pathNFC;
+	// The Graphisoft Perforce server is case-insensitive, so the same directory may arrive with different casing.
+	std::string entryPath = pathNFC;
+	if (canonicalizeDirectoryCase)
+	{
+		const std::string canonicalPath = CanonicalizeDirectoryCase(pathNFC);
+		if (canonicalPath != entryPath)
+		{
+			PRINT_VERBOSE("Directory case canonicalized: " << entryPath << " -> " << canonicalPath);
+			entryPath = canonicalPath;
+		}
+	}
+	entry.path = entryPath.c_str();
 
 	GIT2(git_index_add_from_buffer(m_Index, &entry, contents.data(), contents.size()));
 }
@@ -380,7 +415,181 @@ void GitAPI::RemoveFileFromIndex(const std::string& relativePath)
 	char pathNFC[GIT_PATH_MAX];
 	GetStringAsNFC(relativePath, pathNFC, GIT_PATH_MAX);
 
-	GIT2(git_index_remove_bypath(m_Index, pathNFC));
+	// Prefer the exact path; fall back to the directory case the file was added with.
+	std::string path = pathNFC;
+	if (git_index_get_bypath(m_Index, pathNFC, 0) == nullptr)
+	{
+		path = CanonicalizeDirectoryCase(pathNFC);
+		if (path != pathNFC)
+		{
+			PRINT_VERBOSE("Directory case canonicalized: " << pathNFC << " -> " << path);
+		}
+	}
+
+	GIT2(git_index_remove_bypath(m_Index, path.c_str()));
+}
+
+// With core.ignorecase set, libgit2 sorts the index with strcasecmp instead of byte order.
+static bool IsIndexIgnoreCase(git_index* index)
+{
+	return (git_index_caps(index) & GIT_INDEX_CAPABILITY_IGNORE_CASE) != 0;
+}
+
+static int ComparePaths(git_index* index, const char* left, const char* right)
+{
+	return IsIndexIgnoreCase(index) ? strcasecmp(left, right) : strcmp(left, right);
+}
+
+// First index position whose path is not less than 'key', in the sort order of the index.
+static size_t IndexLowerBound(git_index* index, const std::string& pathPrefix)
+{
+	size_t low = 0;
+	size_t high = git_index_entrycount(index);
+	while (low < high)
+	{
+		const size_t mid = low + (high - low) / 2;
+		if (ComparePaths(index, git_index_get_byindex(index, mid)->path, pathPrefix.c_str()) < 0)
+		{
+			low = mid + 1;
+		}
+		else
+		{
+			high = mid;
+		}
+	}
+	return low;
+}
+
+bool GitAPI::GetExistingDirectoryCase(const std::string& parentPath, const std::string& childName, std::string& existingName)
+{
+	const std::string directoryPath = parentPath + childName + "/";
+	const size_t pos = IndexLowerBound(m_Index, directoryPath);
+	if (pos >= git_index_entrycount(m_Index))
+	{
+		return false;
+	}
+
+	const std::string entryPath = git_index_get_byindex(m_Index, pos)->path;
+	if (!STDHelpers::StartsWith(entryPath, directoryPath, true))
+	{
+		return false;
+	}
+
+	existingName = entryPath.substr(parentPath.size(), childName.size());
+	return true;
+}
+
+static void EnumeratePathParts(const std::string& relativePath, const std::function<bool(const std::string&, const std::string&)>& callback)
+{
+	size_t componentStart = 0;
+	size_t slash;
+	while ((slash = relativePath.find('/', componentStart)) != std::string::npos)
+	{
+		const std::string parentPath = relativePath.substr(0, componentStart); // With slash at the end
+		const std::string childName = relativePath.substr(componentStart, slash - componentStart);
+		if (!callback(parentPath, childName))
+			break;
+		componentStart = slash + 1;
+	}
+}
+
+std::string GitAPI::CanonicalizeDirectoryCase(const std::string& relativePath)
+{
+	// The index holds NFC paths (see comment in AddFileToIndex)
+	char pathNFC[GIT_PATH_MAX];
+	GetStringAsNFC(relativePath, pathNFC, GIT_PATH_MAX);
+	const std::string path = pathNFC;
+	std::string result = path;
+
+	EnumeratePathParts(path, [&](const std::string& parentPath, const std::string& childName) -> bool
+	    {
+		const std::string canonicalParent = result.substr(0, parentPath.size());
+		std::string existingName;
+		if (GetExistingDirectoryCase(canonicalParent, childName, existingName))
+		{
+			size_t replaceStartFrom = parentPath.size(); // parent size with slash
+			result.replace(replaceStartFrom, existingName.size(), existingName);
+			return true;
+		}
+		return false; });
+
+	return result;
+}
+
+bool GitAPI::IsDirectoryInIndex(const std::string& directoryPath)
+{
+	const size_t count = git_index_entrycount(m_Index);
+	for (size_t pos = IndexLowerBound(m_Index, directoryPath); pos < count; pos++)
+	{
+		const std::string entryPath = git_index_get_byindex(m_Index, pos)->path;
+		if (!STDHelpers::StartsWith(entryPath, directoryPath, true))
+		{
+			return false;
+		}
+		if (STDHelpers::StartsWith(entryPath, directoryPath))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void GitAPI::UnifyDirectoryCaseInIndex()
+{
+	MTR_SCOPE("Git", __func__);
+
+	// Lower case directory -> the case of its first entry in the index, both with trailing slash.
+	std::unordered_map<std::string, std::string> chosenDirectories;
+	// Each distinct directory is resolved once; files of the same directory are next to each other in the index.
+	std::unordered_map<std::string, std::string> resolvedDirectories;
+	struct RenamedEntry
+	{
+		git_index_entry entry;
+		std::string path; // Owns the new path; entry.path points into it only right before the add.
+	};
+	std::vector<RenamedEntry> renamedEntries;
+
+	const size_t count = git_index_entrycount(m_Index);
+	for (size_t pos = 0; pos < count; pos++)
+	{
+		const git_index_entry* entry = git_index_get_byindex(m_Index, pos);
+		const std::string path = entry->path;
+		const size_t lastSlash = path.rfind('/');
+		if (lastSlash == std::string::npos)
+		{
+			continue;
+		}
+
+		const std::string directory = path.substr(0, lastSlash + 1);
+		auto resolved = resolvedDirectories.find(directory);
+		if (resolved == resolvedDirectories.end())
+		{
+			std::string result = directory;
+			for (size_t slash = directory.find('/'); slash != std::string::npos; slash = directory.find('/', slash + 1))
+			{
+				const std::string level = result.substr(0, slash + 1);
+				const auto chosen = chosenDirectories.emplace(STDHelpers::ToLower(level), level).first;
+				result.replace(0, slash + 1, chosen->second);
+			}
+			if (result != directory)
+			{
+				PRINT_VERBOSE("Directory case collision resolved: " << directory << " -> " << result);
+			}
+			resolved = resolvedDirectories.emplace(directory, result).first;
+		}
+
+		if (resolved->second != directory)
+		{
+			renamedEntries.push_back({ *entry, resolved->second + path.substr(lastSlash + 1) });
+		}
+	}
+
+	// The index is case-insensitive, so adding the entry with the new case replaces the old one in place.
+	for (RenamedEntry& renamed : renamedEntries)
+	{
+		renamed.entry.path = renamed.path.c_str();
+		GIT2(git_index_add(m_Index, &renamed.entry));
+	}
 }
 
 static std::tuple<int, std::string> runCommand(const std::string& command)
